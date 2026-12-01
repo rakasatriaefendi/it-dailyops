@@ -1,0 +1,2 @@
+# Optional override for the synthetic loopback-only developer identity.
+LOCAL_EMAIL=operator@example.test
