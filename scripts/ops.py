@@ -30,8 +30,16 @@ def query(sql, *, remote=False, state=None):
                           remote=remote, capture=True, state=state).stdout)[0]["results"]
 
 
-def bucket(remote):
-    return "it-dailyops-photos" if remote else "it-dailyops-local"
+def b2_object(action, key, file, mime=None):
+    command = ["node", "--import", "tsx", str(ROOT / "scripts" / "b2-object.ts"), action, key, str(file)]
+    if mime:
+        command.append(mime)
+    result = subprocess.run(command, cwd=ROOT, check=False, capture_output=True, text=True, encoding="utf-8")
+    if action == "get" and result.returncode == 3:
+        return False
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or "B2 photo operation failed.")
+    return True
 
 
 def object_key(key):
@@ -63,8 +71,9 @@ def insert(table, row, unique=None):
 def get_object(key, target, *, remote=False, state=None):
     key = object_key(key)
     target.parent.mkdir(parents=True, exist_ok=True)
-    result = run("r2", "object", "get", bucket(remote) + "/" + key, "--file", target,
-                 remote=remote, state=state, quiet=True)
+    if remote:
+        return b2_object("get", key, target)
+    result = run("r2", "object", "get", "it-dailyops-local/" + key, "--file", target, state=state, quiet=True)
     if result.returncode:
         detail = (result.stderr or result.stdout or "").lower()
         if any(value in detail for value in ("does not exist", "not found", "nosuchkey", "no such object")):
@@ -74,5 +83,8 @@ def get_object(key, target, *, remote=False, state=None):
 
 
 def put_object(key, file, mime, *, remote=False, state=None):
-    return run("r2", "object", "put", bucket(remote) + "/" + object_key(key),
-               "--file", file, "--content-type", mime, remote=remote, state=state, capture=True)
+    key = object_key(key)
+    if remote:
+        return b2_object("put-new", key, file, mime)
+    return run("r2", "object", "put", "it-dailyops-local/" + key,
+               "--file", file, "--content-type", mime, state=state, capture=True)

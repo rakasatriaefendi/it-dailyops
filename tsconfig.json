@@ -5,5 +5,5 @@
     "skipLibCheck": true, "allowSyntheticDefaultImports": true,
     "types": ["@cloudflare/workers-types", "node"]
   },
-  "include": ["src", "tests", "vite.config.ts", "playwright.config.ts"]
+  "include": ["src", "scripts/**/*.ts", "tests", "vite.config.ts", "playwright.config.ts"]
 }

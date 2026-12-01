@@ -4,22 +4,25 @@ import { readFile } from 'node:fs/promises'
 import { Miniflare } from 'miniflare'
 import { exportJWK, generateKeyPair, SignJWT } from 'jose'
 import { makeApp } from '../src/worker/app'
+import { localPhotoStorage } from '../src/worker/local'
+import { b2Storage } from '../src/worker/b2'
 import { accessIdentity, fail, type Bindings } from '../src/worker/support'
 import { photoName, todayWib, asWibInput, type Detail } from '../src/shared/domain'
 
 const miniflare=new Miniflare({modules:true,script:'export default { fetch() { return new Response() } }',d1Databases:['DB'],r2Buckets:['PHOTOS']})
-let env:Bindings
+let env:Bindings & {PHOTOS:R2Bucket}
 const origin='http://127.0.0.1:8787'
 const day='2025-12-01'
 const endpoint='/reports/'+day
 const checkTime='2025-12-01T08:01:00+07:00'
 const alice='operator@example.test'
 const png=await readFile('public/icon-192.png')
-const app=makeApp(async c=>{
+const testIdentity: import('../src/worker/support').Authenticate = async c=>{
   const actor=c.req.header('Test-Identity')
   if(!actor)fail(401,'Akses ditolak.')
   return {actor,admin:actor===alice}
-})
+}
+const app=makeApp(testIdentity,localPhotoStorage)
 async function migrate(contents:string){
   const statements:string[]=[]
   let trigger=false,pending=''
@@ -34,13 +37,13 @@ async function migrate(contents:string){
   assert.equal(pending,'')
   await env.DB.batch(statements.map(sql=>env.DB.prepare(sql)))
 }
-async function call(path:string,method='GET',payload?:unknown,key?:string,identity=alice,bindings=env) {
+async function call(path:string,method='GET',payload?:unknown,key?:string,identity=alice,bindings:Bindings=env,handler=app) {
   const headers:Record<string,string>={Origin:origin,'X-DailyOps':'1'}
   if(identity)headers['Test-Identity']=identity
   if(key)headers['Idempotency-Key']=key
   if(payload!==undefined)headers['Content-Type']=Buffer.isBuffer(payload)?'image/png':'application/json'
   const body=Buffer.isBuffer(payload)?Uint8Array.from(payload as Buffer):payload===undefined?undefined:JSON.stringify(payload)
-  return app.request(origin+'/api'+path,{method,headers,body},bindings)
+  return handler.request(origin+'/api'+path,{method,headers,body},bindings)
 }
 async function expectJson<T>(response:Response,status=200):Promise<T>{
   const raw=await response.text()
@@ -68,7 +71,7 @@ test('Cloudflare JWT enforces origin, issuer, signature, audience, expiration, a
   const {privateKey,publicKey}=await generateKeyPair('RS256',{extractable:true})
   const key={...await exportJWK(publicKey),kid:'test-key',alg:'RS256'}
   t.mock.method(globalThis,'fetch',async()=>new Response(JSON.stringify({keys:[key]}),{headers:{'Content-Type':'application/json'}}))
-  const prod=makeApp(accessIdentity)
+  const prod=makeApp(accessIdentity,b2Storage)
   const bindings={...env,APP_ORIGIN:prodOrigin,ACCESS_AUDIENCE:audience,ACCESS_ISSUER:issuer,ACCESS_EMAILS:alice}
   const token=(email:string, aud=audience, iss=issuer, expiry='10m')=>new SignJWT({email}).setProtectedHeader({alg:'RS256',kid:'test-key'})
     .setSubject('known-user').setIssuer(iss).setAudience(aud).setIssuedAt().setExpirationTime(expiry).sign(privateKey)
@@ -183,4 +186,82 @@ test('special activities keep their original values through revisions and stay s
   const exports=await expectJson<{items:unknown[];activities:unknown[];photos:unknown[];revisions:unknown[]}>(
     await call('/export?from='+day+'&to='+day+'&audit=1'))
   assert.deepEqual([exports.items.length,exports.activities.length,exports.photos.length,exports.revisions.length],[7,1,2,2])
+})
+
+test('B2 photo workflow preserves submitted evidence and reconciles retained versions without purging',async()=>{
+  const settings={STORAGE_PROVIDER:'b2',S3_ENDPOINT:'https://s3.us-east-005.backblazeb2.com',S3_REGION:'us-east-005',
+    S3_BUCKET:'test-private-bucket',S3_ACCESS_KEY_ID:'testKeyId',S3_SECRET_ACCESS_KEY:'test-only-secret'}
+  const directory='/test-private-bucket/'
+  const stored=new Map<string,{body:ArrayBuffer;sha:string;hidden:boolean}>()
+  const deleted:string[]=[]
+  let ambiguity=false,requests=0
+  const store=b2Storage(settings,async request=>{
+    requests++
+    const url=new URL(request.url)
+    assert.ok(url.pathname.startsWith(directory))
+    assert.match(request.headers.get('Authorization')??'',/^AWS4-HMAC-SHA256 /)
+    assert.equal(url.searchParams.has('versionId'),false)
+    const key=url.pathname.slice(directory.length)
+    if (!key) {
+      if (url.searchParams.has('versions')) {
+        const versions=Array.from(stored,([name,object])=>'<Version><Key>'+name+'</Key><IsLatest>'+(!object.hidden)+
+          '</IsLatest><Size>'+object.body.byteLength+'</Size></Version>'+
+          (object.hidden?'<DeleteMarker><Key>'+name+'</Key><IsLatest>true</IsLatest></DeleteMarker>':'')).join('')
+        return new Response('<ListVersionsResult><IsTruncated>false</IsTruncated>'+versions+'</ListVersionsResult>')
+      }
+      const current=Array.from(stored,([name,object])=>object.hidden?'':'<Contents><Key>'+name+
+        '</Key><Size>'+object.body.byteLength+'</Size></Contents>').join('')
+      return new Response('<ListBucketResult><IsTruncated>false</IsTruncated>'+current+'</ListBucketResult>')
+    }
+    if (request.method==='PUT') {
+      stored.set(key,{body:await request.arrayBuffer(),sha:request.headers.get('x-amz-content-sha256')!,hidden:false})
+      if(ambiguity)throw new Error('Request timed out after upload')
+      return new Response(null,{status:200})
+    }
+    const object=stored.get(key)
+    if (!object || object.hidden) return new Response(null,{status:404})
+    if (request.method==='DELETE') {
+      deleted.push(key);object.hidden=true
+      return new Response(null,{status:204})
+    }
+    return new Response(request.method==='GET'?object.body:null,{headers:{
+      'Content-Length':String(object.body.byteLength),'x-amz-meta-sha256':object.sha,
+    }})
+  })
+  const b2App=makeApp(testIdentity,()=>store)
+  const b2Bindings={DB:env.DB,...settings}
+  const send=(path:string,method='GET',payload?:unknown,key?:string,identity=alice)=>call(path,method,payload,key,identity,b2Bindings,b2App)
+  const operationalDay='2025-12-04', path='/reports/'+operationalDay
+  await expectJson(await send(path,'POST'),201)
+  const detail=await expectJson<Detail>(await send(path))
+  const item=detail.items[0]
+  const latestId=crypto.randomUUID(), pendingId=crypto.randomUUID()
+  await expectJson(await send(uploadPath(item.id),'POST',png,latestId),201)
+  ambiguity=true
+  assert.equal((await send(uploadPath(item.id),'POST',png,pendingId)).status,503)
+  const pending=await env.DB.prepare('SELECT state,object_key FROM photos WHERE id=?').bind(pendingId).first<{state:string;object_key:string}>()
+  assert.equal(pending?.state,'deleting')
+  assert.deepEqual(deleted,[])
+  const recent=await expectJson<{processed:number}>(await send('/admin/storage/recover','POST'))
+  assert.equal(recent.processed,0)
+  await env.DB.prepare('UPDATE photos SET stored_at=? WHERE id=?').bind('2025-12-04T08:00:00.000Z',pendingId).run()
+  const recovered=await expectJson<{processed:number;failures:string[]}>(await send('/admin/storage/recover','POST'))
+  assert.deepEqual(recovered,{processed:1,failures:[]})
+  assert.deepEqual(deleted,[pending!.object_key])
+  await expectJson(await send(path+'/submit','POST',{items:[input(item.id,item.version)]},crypto.randomUUID()))
+  assert.equal((await send('/photos/'+latestId,'DELETE')).status,409)
+  const before=requests
+  assert.equal((await send('/photos/'+latestId,'GET',undefined,undefined,'other@example.test')).status,404)
+  assert.equal((await send('/admin/storage/versions','GET',undefined,undefined,'other@example.test')).status,403)
+  assert.equal(requests,before)
+  const photo=await send('/photos/'+latestId+'?download=1')
+  assert.equal(photo.status,200)
+  assert.equal(photo.headers.get('Cache-Control'),'private, no-store, max-age=0')
+  assert.deepEqual(Buffer.from(await photo.arrayBuffer()),png)
+  const current=await expectJson<{provider:string;objects:unknown[]}>(await send('/admin/storage'))
+  assert.equal(current.provider,'b2')
+  assert.equal(current.objects.length,1)
+  const versions=await expectJson(await send('/admin/storage/versions'))
+  assert.deepEqual(versions,{retained:1,retainedBytes:png.length,deleteMarkers:1,hiddenKeys:1,cursor:null})
+  assert.deepEqual(deleted,[pending!.object_key])
 })

@@ -3,7 +3,8 @@ import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { actor, all, assertAdmin, audit, body, commit, daySchema, fail, nowIso, profile, settings, stmt, text, validate, type Authenticate, type Env } from './support'
 import { records } from './records'
-import { photos } from './photos'
+import { photos, type PhotoStorage } from './photos'
+import { ObjectStoreError } from './object-store'
 
 const securityHeaders = {
   'X-Content-Type-Options':'nosniff',
@@ -12,7 +13,7 @@ const securityHeaders = {
   'Permissions-Policy':'camera=(self), microphone=(), geolocation=()',
   'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
 }
-export function makeApp(authenticate: Authenticate) {
+export function makeApp(authenticate: Authenticate, photoStorage: PhotoStorage) {
   const app = new Hono<Env>()
   app.use('*',async (c,next) => {
     c.set('requestId',crypto.randomUUID())
@@ -25,6 +26,7 @@ export function makeApp(authenticate: Authenticate) {
   })
   app.onError((error,c) => {
     if (error instanceof HTTPException) return c.json({error:error.message,requestId:c.get('requestId')},error.status)
+    if (error instanceof ObjectStoreError) return c.json({error:'Penyimpanan dokumentasi tidak tersedia. Coba lagi.',requestId:c.get('requestId')},503)
     console.error('DailyOps request failed',c.get('requestId'),error.name)
     return c.json({error:'Permintaan tidak dapat diproses. Coba lagi.',requestId:c.get('requestId')},500)
   })
@@ -100,7 +102,7 @@ export function makeApp(authenticate: Authenticate) {
     return c.json({ok:true})
   })
   records(app)
-  photos(app)
+  photos(app,photoStorage)
   app.all('/api/*',c=>c.json({error:'Rute tidak ditemukan.'},404))
   app.all('/api',c=>c.json({error:'Rute tidak ditemukan.'},404))
   app.get('*',c=>c.env.ASSETS?.fetch(c.req.raw) ?? c.text('Aset frontend belum dibangun.',404))

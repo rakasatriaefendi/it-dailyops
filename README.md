@@ -1,6 +1,6 @@
 # IT DailyOps BHCC V2.0
 
-IT DailyOps is the internal reporting application for the Bogor Heart and Cancer Center IT division. It supports daily checklists, individual and batch submission, private photo evidence, special activities, calendar history, audit, PDF, and Excel. The production target is one Cloudflare Worker with Static Assets, D1, R2 Standard, and Cloudflare Access.
+IT DailyOps is the internal reporting application for the Bogor Heart and Cancer Center IT division. It supports daily checklists, individual and batch submission, private photo evidence, special activities, calendar history, audit, PDF, and Excel. Production uses Cloudflare Workers, Static Assets, D1 and Access with a private Backblaze B2 bucket.
 
 ## Run V2 locally on Windows
 
@@ -19,11 +19,11 @@ Open [http://127.0.0.1:8787](http://127.0.0.1:8787). Wrangler binds only to loop
 | Path | Contents |
 |---|---|
 | `src/web/` | React pages, mobile navigation, image upload and browser exports |
-| `src/worker/` | Hono API, Access token checks, D1 lifecycle and R2 evidence |
+| `src/worker/` | Hono API, Access token checks, D1 lifecycle, and B2 and local R2 photo adapters |
 | `src/shared/` | Domain types, WIB conversion, display labels and naming |
 | `migrations/` | D1 schema and seed SQL |
 | `public/` | Manifest, icons, service worker and static security headers |
-| `scripts/` | Verified legacy import and D1/R2 backup and restore |
+| `scripts/` | Verified legacy import, D1 and photo backups, and local restore |
 | `tests/` | API integration and Playwright desktop and mobile checks |
 | `wrangler.jsonc` | Loopback-only local resources |
 | `wrangler.production.example.jsonc` | Cloudflare production configuration template |

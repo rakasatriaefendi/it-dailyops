@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Switched production photo storage to private Backblaze B2 with Worker-side SigV4 and bucket-scoped permissions.
+- Added version-aware storage reconciliation and preserved local R2 emulation and existing photo keys.
+
 ## 2.0.0
 
 - Added a React dashboard, monthly calendar, checklist, history, special activities, versioned master routines, exports, settings and profile.

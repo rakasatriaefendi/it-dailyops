@@ -1,4 +1,4 @@
-"""Export D1 and R2, verify SHA-256, or restore into separate local Wrangler state."""
+"""Export D1 and its mapped B2 or local R2 photos and verify or restore locally."""
 from argparse import ArgumentParser
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,7 +16,7 @@ def verify(root):
     for photo in manifest["photos"]:
         path = root / "objects" / object_key(photo["object_key"])
         if not path.is_file() or path.stat().st_size != photo["bytes"] or checksum(path) != photo["verified_checksum"]:
-            raise ValueError("R2 file verification failed: "+photo["id"])
+            raise ValueError("Photo file verification failed: "+photo["id"])
     return manifest
 
 
@@ -30,10 +30,10 @@ def take(root, remote, state):
         key = object_key(photo["object_key"])
         target = root / "objects" / key
         if not get_object(key,target,remote=remote,state=state):
-            raise ValueError("Missing R2 object: "+photo["id"])
+            raise ValueError("Missing photo object: "+photo["id"])
         actual = checksum(target)
         if target.stat().st_size!=photo["bytes"] or (photo["checksum"] and photo["checksum"]!=actual):
-            raise ValueError("D1 and R2 disagree: "+photo["id"])
+            raise ValueError("D1 metadata and the photo object disagree: "+photo["id"])
         photo["verified_checksum"] = actual
     if [{key:photo[key] for key in photo if key!="verified_checksum"} for photo in photos] != query(PHOTO_QUERY,remote=remote,state=state):
         raise ValueError("Metadata changed during backup. Quiesce writes and retry into a new directory.")
@@ -68,7 +68,7 @@ def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("mode",choices=["create","verify","restore-local"])
     parser.add_argument("directory",type=Path)
-    parser.add_argument("--remote",action="store_true", help="Read from approved remote D1/R2 resources (create only).")
+    parser.add_argument("--remote",action="store_true", help="Read from approved remote D1/B2 resources (create only).")
     parser.add_argument("--state",type=Path,help="Local Wrangler persistence directory.")
     args = parser.parse_args()
     root = args.directory.resolve()

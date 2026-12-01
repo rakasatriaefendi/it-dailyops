@@ -166,7 +166,7 @@ export function SettingsPage({admin}:{admin:boolean}) {
     {config&&section('Penyimpanan dokumentasi',<>
       <strong>{bytesText(config.used_bytes)} dari {bytesText(config.budget)}</strong><progress value={config.used_bytes} max={config.budget}/>
       {config.used_bytes/config.budget*100>=config.warn_percent&&<Feedback error="Penggunaan mencapai ambang peringatan."/>}
-      <p className="muted">Anggaran aplikasi membantu membatasi ukuran foto terkelola. Biaya dan kuota Cloudflare mengikuti penggunaan akun.</p>
+      <p className="muted">Anggaran aplikasi mencakup foto terkelola. Versi lama yang disimpan penyedia penyimpanan memakai kuota tersendiri.</p>
       {admin&&<form className="stack" key={JSON.stringify(config)} onSubmit={event=>{
         event.preventDefault()
         const body=Object.fromEntries([...new FormData(event.currentTarget)].map(([key,value])=>[key,Number(value)]))
@@ -178,17 +178,27 @@ export function SettingsPage({admin}:{admin:boolean}) {
         <label>Foto per rutinitas atau kegiatan<input name="max_photos" type="number" defaultValue={config.max_photos} min={1} max={20} required/></label></div>
         <button className="button primary fit" disabled={save.busy}><Save/> Simpan batas</button></form>}
       {admin&&<div className="actions"><button className="button" disabled={save.busy} onClick={()=>void save.run(async()=>{
-        let cursor:string|null=null,bytes=0,count=0,pending=0,tracked=0,matched=0,unmapped=0,sizeMismatch=0
+        let cursor:string|null=null,bytes=0,count=0,pending=0,tracked=0,matched=0,unmapped=0,sizeMismatch=0,provider:'b2'|'r2'='r2'
         do {
-          const page:{objects:{bytes:number;tracked:boolean;unmapped:boolean;sizeMismatch:boolean}[];cursor:string|null;pending:number;tracked:number}
+          const page:{objects:{bytes:number;tracked:boolean;unmapped:boolean;sizeMismatch:boolean}[];cursor:string|null;pending:number;tracked:number;provider:'b2'|'r2'}
             =await api('/admin/storage'+(cursor?'?'+new URLSearchParams({cursor}):''))
-          bytes+=page.objects.reduce((n,o)=>n+o.bytes,0);count+=page.objects.length;cursor=page.cursor;pending=page.pending;tracked=page.tracked
+          bytes+=page.objects.reduce((n,o)=>n+o.bytes,0);count+=page.objects.length;cursor=page.cursor;pending=page.pending;tracked=page.tracked;provider=page.provider
           matched+=page.objects.filter(object=>object.tracked).length
           unmapped+=page.objects.filter(object=>object.unmapped).length
           sizeMismatch+=page.objects.filter(object=>object.sizeMismatch).length
         }while(cursor)
-        setStorageResult(count+' objek R2, '+bytes+' byte. '+Math.max(0,tracked-matched)+' objek hilang, '+unmapped+' tanpa metadata, '+sizeMismatch+' berbeda ukuran, dan '+pending+' operasi tertunda.')
-      },'Pemeriksaan selesai.')}>Periksa R2 dan D1</button>
+        let versions = ''
+        if (provider==='b2') {
+          let retained=0,retainedBytes=0,hiddenKeys=0,deleteMarkers=0
+          do {
+            const page:{retained:number;retainedBytes:number;hiddenKeys:number;deleteMarkers:number;cursor:string|null}
+              =await api('/admin/storage/versions'+(cursor?'?'+new URLSearchParams({cursor}):''))
+            retained+=page.retained;retainedBytes+=page.retainedBytes;hiddenKeys+=page.hiddenKeys;deleteMarkers+=page.deleteMarkers;cursor=page.cursor
+          }while(cursor)
+          versions=' B2 menyimpan '+retained+' versi lama ('+retainedBytes+' byte), '+hiddenKeys+' nama tersembunyi, dan '+deleteMarkers+' penanda penghapusan.'
+        }
+        setStorageResult(count+' objek aktif, '+bytes+' byte. '+Math.max(0,tracked-matched)+' objek aktif tidak ditemukan, '+unmapped+' tanpa metadata, '+sizeMismatch+' berbeda ukuran, dan '+pending+' operasi tertunda.'+versions)
+      },'Pemeriksaan selesai.')}>Periksa penyimpanan dan D1</button>
       <button className="button" disabled={save.busy} onClick={()=>void save.run(async()=>{
         const result=await api<{processed:number;failures:string[]}>('/admin/storage/recover','POST')
         setStorageResult(result.processed+' operasi lama diperiksa, '+result.failures.length+' belum dapat dipulihkan.')
@@ -206,7 +216,7 @@ export function SettingsPage({admin}:{admin:boolean}) {
       {data.holidays.length?<ul className="list">{data.holidays.map(holiday=><li className="template-row" key={holiday.day}><div className="grow"><strong>{holiday.label}</strong><small>{dateText(holiday.day)}</small></div>
         {admin&&<button className="button compact" disabled={save.busy} onClick={()=>void save.run(async()=>{await api('/holidays/'+holiday.day,'DELETE');resource.reload()})}>Hapus</button>}</li>)}</ul>:<Empty>Belum ada hari libur yang ditetapkan.</Empty>}
     </>)}
-    {section('Backup akun',<><p>Unduh data laporan, kegiatan, audit, dan manifest dokumentasi selama 30 hari terakhir. Unduh berkas foto dari detail laporan atau gunakan prosedur backup D1 dan R2 untuk pemulihan penuh.</p>
+    {section('Backup akun',<><p>Unduh data laporan, kegiatan, audit, dan manifest dokumentasi selama 30 hari terakhir. Unduh berkas foto dari detail laporan atau ikuti prosedur backup D1 dan penyimpanan foto untuk pemulihan penuh.</p>
       <button className="button fit" disabled={save.busy} onClick={auditBackup}><Download/> Unduh backup 30 hari</button></>)}
   </>
 }

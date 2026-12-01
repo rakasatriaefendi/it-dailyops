@@ -1,6 +1,6 @@
 # Repository conventions
 
-V2 source is in `src/web`, `src/worker`, and `src/shared`. The browser is React, strict TypeScript and Vite. APIs use Hono with runtime validation and parameterized SQL. D1 is the record store and R2 is the private photo store. Run `npm.cmd ci` on Windows.
+V2 source is in `src/web`, `src/worker`, and `src/shared`. The browser is React, strict TypeScript and Vite. APIs use Hono with runtime validation and parameterized SQL. D1 holds records. Private Backblaze B2 holds production photos and emulated R2 holds local photos. Run `npm.cmd ci` on Windows.
 
 Use `npm.cmd run check`, `npm.cmd run lint`, `npm.cmd test`, and `npm.cmd run build`. Run `npm.cmd run test:browser` after the build. Tests use synthetic data and separate Wrangler state. Keep access, authorization and idempotency behavior covered when changing write paths.
 

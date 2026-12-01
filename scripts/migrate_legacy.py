@@ -192,9 +192,9 @@ def main():
                 if not get_object(entry["key"], dest, remote=remote, state=args.state):
                     put_object(entry["key"], entry["path"], "image/jpeg", remote=remote, state=args.state)
                     if not get_object(entry["key"], dest, remote=remote, state=args.state):
-                        raise ValueError("Uploaded R2 object could not be verified.")
+                        raise ValueError("Uploaded photo object could not be verified.")
                 if checksum(dest) != entry["checksum"]:
-                    raise ValueError("Destination R2 object checksum differs. No overwrite attempted.")
+                    raise ValueError("Destination photo object checksum differs. No overwrite attempted.")
             sql = scratch / "import.sql"
             sql.write_text("\n".join(rows), encoding="utf-8")
             run("d1", "execute", "DB", "--file", sql, remote=remote, state=args.state, capture=True)

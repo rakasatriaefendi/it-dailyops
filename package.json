@@ -3,7 +3,7 @@
   "engines": { "node": ">=22" },
   "scripts": {
     "dev": "npm run build && wrangler dev --ip 127.0.0.1 --port 8787",
-    "build": "vite build", "check": "tsc --noEmit", "lint": "eslint src tests",
+    "build": "vite build", "check": "tsc --noEmit", "lint": "eslint src scripts tests",
     "test": "node --import tsx --test tests/*.test.ts", "test:browser": "playwright test",
     "db:migrate": "wrangler d1 migrations apply DB --local"
   },

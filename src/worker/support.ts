@@ -3,10 +3,11 @@ import { z } from 'zod'
 import { HTTPException } from 'hono/http-exception'
 import type { Context } from 'hono'
 import { todayWib } from '../shared/domain'
+import type { B2Settings } from './b2'
 
-export interface Bindings {
+export interface Bindings extends B2Settings {
   DB: D1Database
-  PHOTOS: R2Bucket
+  PHOTOS?: R2Bucket
   ASSETS?: Fetcher
   APP_ORIGIN?: string
   ACCESS_ISSUER?: string

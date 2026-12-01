@@ -13,13 +13,13 @@ npm.cmd run db:migrate
 python.exe scripts/migrate_legacy.py --archive $archive.FullName --apply-local
 ```
 
-The manifest goes to the ignored `migration-output` directory. The default destination owner matches the local account `operator@example.test`. For an isolated destination, apply migrations with `--persist-to .wrangler-migration-check` and add `--state .wrangler-migration-check` to the importer. For remote import, use the authorized email and the remote config only after BHCC explicitly authorizes handling this archive and its photos in the approved account.
+The manifest goes to the ignored `migration-output` directory. The default destination owner matches the local account `operator@example.test`. For an isolated destination, apply migrations with `--persist-to .wrangler-migration-check` and add `--state .wrangler-migration-check` to the importer. For a remote import after separate BHCC approval, use the authorized email and configure a bucket-restricted B2 read/write key for the local CLI process as described in [Backup and restore](BACKUP_RESTORE.md). Substitute the import command below for the backup command and let the same cleanup step clear the credentials.
 
 ```powershell
 python.exe scripts/migrate_legacy.py --archive $archive.FullName --owner <AUTHORIZED-EMAIL> --approve-remote
 ```
 
-The importer checks existing report dates for conflicts, assigns deterministic IDs, verifies checksums before reusing any object, and verifies target row counts and associations. Run it during a maintenance window with a single importer. If interrupted after the photo copy, retry the same archive and owner. The next run checks and reuses the verified object. Preserve the manifest for reconciliation. The importer never changes the source.
+The importer checks existing report dates for conflicts, assigns deterministic IDs, verifies checksums before reusing any current object, and verifies target row counts and associations. A hidden or retained version at the intended key requires operator review before import. Run it during a maintenance window with a single importer. If interrupted after the photo copy, retry the same archive and owner. The next run checks and reuses the verified object. Preserve the manifest for reconciliation.
 
 V1 recorded report creation and a possible report-level submission time. It lacked per-routine inspection and submission timestamps, report update and finalization times, and activity creation timestamps. V2 retains values the source actually recorded and displays the others as **Tidak tercatat**. The known activity completion at 22.48 WIB comes from the original description and has minute precision. Imported objects retain the legacy upload date in their filenames and carry a separate `stored_at` migration time.
 

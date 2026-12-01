@@ -1,7 +1,10 @@
 import { z } from 'zod'
 import type { Hono } from 'hono'
 import { photoName, slug } from '../shared/domain'
-import { actor, all, assertAdmin, assertChanged, audit, commit, digest, fail, limitedBytes, nowIso, one, settings, stmt, validate, type Ctx, type Env } from './support'
+import { actor, all, assertAdmin, assertChanged, audit, commit, digest, fail, limitedBytes, nowIso, one, settings, stmt, validate, type Bindings, type Ctx, type Env } from './support'
+import { ObjectStoreError, type ObjectStore } from './object-store'
+
+export type PhotoStorage = (env: Bindings) => ObjectStore
 
 type PhotoRecord = {
   id: string; owner: string; item_id: string | null; event_id: string | null; object_key: string
@@ -69,7 +72,7 @@ const publicPhoto = (c: Ctx,id: string) => one(c,`SELECT id,filename,original_na
   FROM photos WHERE owner=? AND id=?`,actor(c),id)
 const uploadType = z.enum(['item','event'])
 
-async function upload(c: Ctx) {
+async function upload(c: Ctx, resolve: PhotoStorage) {
   const id = validate(z.uuid(),c.req.header('Idempotency-Key'))
   const type = validate(uploadType,c.req.param('type'))
   const targetId = validate(z.string().min(1).max(100),c.req.param('id'))
@@ -96,6 +99,7 @@ async function upload(c: Ctx) {
     : await one<Target>(c,"SELECT activity_date AS day,'' AS location,title,owner,0 AS locked FROM special_activities WHERE id=? AND owner=?",targetId,actor(c))
   if (!target) fail(404,'Tujuan foto tidak ditemukan.')
   if (target.locked) fail(409,'Dokumentasi rutinitas terkirim dikunci.')
+  const storage = resolve(c.env)
   const link = type === 'item' ? 'item_id' : 'event_id'
   const count = await one<{total:number}>(c,`SELECT count(*) total FROM photos WHERE ${link}=?`,targetId)
   const at = nowIso()
@@ -116,19 +120,21 @@ async function upload(c: Ctx) {
     throw error
   }
   try {
-    await c.env.PHOTOS.put(key,bytes,{httpMetadata:{contentType:photo.mime}, customMetadata:{sha256:checksum}})
+    await storage.put(key,bytes,photo.mime,checksum)
     const uploaded = nowIso()
     await commit(c,[
       stmt(c,"UPDATE photos SET state=?,uploaded_at=? WHERE id=? AND state='writing'",type==='item'?'staged':'ready',at,id),
       assertChanged(c),
       audit(c,'photo_uploaded','photo',id,uploaded,undefined,{target_id:targetId,target_type:type,bytes:bytes.length}),
     ])
-  } catch {
+  } catch (error) {
     const current = await photoFor(c,id).catch(() => null)
     if (current && ['ready','staged'].includes(current.state)) return c.json(await publicPhoto(c,id))
     try {
       const claim = await stmt(c,"UPDATE photos SET state='deleting' WHERE id=? AND state='writing'",id).run()
-      if (claim.meta.changes === 1) await deleteObject(c,{id,object_key:key})
+      // A timed-out PUT can still arrive in B2. Keep the reservation for the age-gated recovery pass.
+      if (claim.meta.changes === 1 && !(error instanceof ObjectStoreError && error.mayHaveWritten))
+        await deleteObject(c,storage,{id,object_key:key})
     } catch {
       // A pending reservation tracks possibly persisted bytes for operator reconciliation.
     }
@@ -136,18 +142,22 @@ async function upload(c: Ctx) {
   }
   return c.json(await publicPhoto(c,id),201)
 }
-async function deleteObject(c: Ctx, photo: Pick<PhotoRecord,'id'|'object_key'>) {
-  await c.env.PHOTOS.delete(photo.object_key)
+async function deleteObject(c: Ctx, storage: ObjectStore, photo: Pick<PhotoRecord,'id'|'object_key'>) {
+  await storage.remove(photo.object_key)
   await stmt(c,"DELETE FROM photos WHERE id=? AND state='deleting'",photo.id).run()
 }
 
-export function photos(app: Hono<Env>) {
-  app.post('/api/photos/:type/:id',upload)
+export function photos(app: Hono<Env>, resolve: PhotoStorage) {
+  app.post('/api/photos/:type/:id',c=>upload(c,resolve))
   app.get('/api/photos/:id',async c => {
     const photo = await photoFor(c,c.req.param('id'))
     if (!photo || !['ready','staged'].includes(photo.state)) fail(404,'Foto tidak ditemukan.')
-    const object = await c.env.PHOTOS.get(photo.object_key)
+    const object = await resolve(c.env).get(photo.object_key)
     if (!object) fail(404,'Berkas foto tidak tersedia.')
+    if (object.size !== photo.bytes || (object.sha256 && photo.checksum && object.sha256 !== photo.checksum)) {
+      await object.body.cancel()
+      fail(503,'Berkas foto tidak sesuai dengan metadata.')
+    }
     const disposition = c.req.query('download') === '1' ? 'attachment' : 'inline'
     return new Response(object.body,{headers:{
       'Content-Type':photo.mime,'Content-Length':String(object.size),
@@ -158,10 +168,11 @@ export function photos(app: Hono<Env>) {
     const photo = await photoFor(c,c.req.param('id'))
     if (!photo) return c.json({ok:true})
     if (!['staged','deleting'].includes(photo.state)) fail(409,'Foto yang sudah dikirim tidak dapat dihapus.')
+    const storage = resolve(c.env)
     const removed = await stmt(c,"UPDATE photos SET state='deleting' WHERE id=? AND owner=? AND state IN ('staged','deleting')",photo.id,actor(c)).run()
     if (removed.meta.changes !== 1) fail(409,'Foto sudah digunakan oleh pengiriman.')
     try {
-      await deleteObject(c,photo)
+      await deleteObject(c,storage,photo)
     } catch {
       fail(503,'Penghapusan belum selesai. Coba lagi.')
     }
@@ -169,7 +180,9 @@ export function photos(app: Hono<Env>) {
   })
   app.get('/api/admin/storage',async c => {
     assertAdmin(c)
-    const page = await c.env.PHOTOS.list({limit:200,cursor:c.req.query('cursor')})
+    const storage = resolve(c.env)
+    const cursor = validate(z.string().max(4096).optional(),c.req.query('cursor'))
+    const page = await storage.list(200,cursor)
     const keys = page.objects.map(o=>o.key)
     const groups = [keys.slice(0,100),keys.slice(100)]
     const [db, tracked, pending, ...matches] = await Promise.all([
@@ -185,10 +198,25 @@ export function photos(app: Hono<Env>) {
       return {bytes:object.size,tracked:record?.state==='ready'||record?.state==='staged',unmapped:!record,
         sizeMismatch:!!record&&record.bytes!==object.size}
     })
-    return c.json({db,objects,tracked:tracked?.n??0,pending:pending?.n??0,cursor:page.truncated?page.cursor:null})
+    return c.json({db,objects,tracked:tracked?.n??0,pending:pending?.n??0,cursor:page.cursor,provider:storage.provider})
+  })
+  app.get('/api/admin/storage/versions',async c => {
+    assertAdmin(c)
+    const storage = resolve(c.env)
+    if (!storage.listVersions) fail(404,'Penyimpanan ini tidak memakai versi objek.')
+    const cursor = validate(z.string().max(4096).optional(),c.req.query('cursor'))
+    const page = await storage.listVersions(200,cursor)
+    const retained = page.objects.filter(version=>!version.latest && !version.deleteMarker)
+    return c.json({
+      retained: retained.length, retainedBytes: retained.reduce((sum,version)=>sum+version.size,0),
+      deleteMarkers: page.objects.filter(version=>version.deleteMarker).length,
+      hiddenKeys: page.objects.filter(version=>version.deleteMarker && version.latest).length,
+      cursor: page.cursor,
+    })
   })
   app.post('/api/admin/storage/recover',async c => {
     assertAdmin(c)
+    const storage = resolve(c.env)
     const cutoff = new Date(Date.now()-3600000).toISOString()
     const rows = await all<PhotoRecord>(c,`SELECT id,object_key FROM photos WHERE
       state IN ('writing','deleting') AND stored_at<? ORDER BY stored_at LIMIT 20`,cutoff)
@@ -196,7 +224,7 @@ export function photos(app: Hono<Env>) {
     for (const row of rows) {
       try {
         const changed = await stmt(c,"UPDATE photos SET state='deleting' WHERE id=? AND state IN ('writing','deleting') AND stored_at<?",row.id,cutoff).run()
-        if (changed.meta.changes === 1) await deleteObject(c,row)
+        if (changed.meta.changes === 1) await deleteObject(c,storage,row)
       } catch { failures.push(row.id) }
     }
     return c.json({ processed:rows.length, failures })
